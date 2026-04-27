@@ -38,6 +38,7 @@ jobs:
     if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+
     permissions:
       contents: read
       pull-requests: write
@@ -45,52 +46,36 @@ jobs:
 
     steps:
       - name: Validate reviewer repository token
-        env:
-          REVIEWER_REPO_TOKEN: ${{ secrets.REVIEWER_REPO_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -z "$REVIEWER_REPO_TOKEN" ]; then
-            echo "REVIEWER_REPO_TOKEN is required because the reusable workflow repository is private." >&2
-            echo "Create a fine-grained PAT with read-only Contents access to '${{ inputs.reviewer_repo }}' and add it as a secret in the caller repository." >&2
+          if [ -z "${{ secrets.REVIEWER_REPO_TOKEN }}" ]; then
+            echo "REVIEWER_REPO_TOKEN is required." >&2
             exit 1
           fi
 
       - name: Checkout reusable workflow repository
-        env:
-          REVIEWER_REPO_TOKEN: ${{ secrets.REVIEWER_REPO_TOKEN }}
-          REVIEWER_REPO: ${{ inputs.reviewer_repo }}
-          REVIEWER_REF: ${{ inputs.reviewer_ref }}
-        run: |
-          set -euo pipefail
-
-          rm -rf reviewer
-          git -c credential.helper= \
-            clone \
-            --depth 1 \
-            --no-tags \
-            "https://x-access-token:${REVIEWER_REPO_TOKEN}@github.com/${REVIEWER_REPO}.git" \
-            reviewer
-
-          cd reviewer
-          git fetch --depth 1 --no-tags origin "$REVIEWER_REF"
-          git checkout --detach FETCH_HEAD
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.reviewer_repo }}
+          ref: ${{ inputs.reviewer_ref }}
+          path: reviewer
+          token: ${{ secrets.REVIEWER_REPO_TOKEN }}
+          fetch-depth: 1
 
       - name: Checkout caller repository
         uses: actions/checkout@v5
         with:
-          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          ref: ${{ github.event.pull_request.head.sha }}
           path: caller
+          fetch-depth: 0
 
       - name: Fetch PR refs
         working-directory: caller
-        env:
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          git fetch --no-tags origin \
-            "$PR_BASE_REF" \
-            "+refs/pull/$PR_NUMBER/head"
+          git fetch --no-tags --prune origin \
+            ${{ github.event.pull_request.base.sha }} \
+            ${{ github.event.pull_request.head.sha }}
 
       - name: Build composite Codex instructions
         id: instructions
@@ -118,35 +103,27 @@ jobs:
             echo "Base SHA: $BASE_SHA"
             echo "Head SHA: $HEAD_SHA"
             echo
-            echo "Review only changes introduced by this pull request."
-            echo "Global rules are mandatory. Repo-specific rules may extend but must not override global critical rules."
-            echo
-            echo "Inspect the pull request diff with:"
+            echo "Review ONLY the diff between base and head."
             echo
             echo '```sh'
-            echo "git diff --stat $BASE_SHA...$HEAD_SHA"
             echo "git diff $BASE_SHA...$HEAD_SHA"
             echo '```'
-            echo
-            echo "Return concise, actionable review feedback suitable for a GitHub PR review comment."
             echo
             echo "## Global Rules"
           } > "$combined_file"
 
           mapfile -t global_files < <(find "$reviewer_dir/codex/global" -type f -name "*.md" | sort)
+
           if [ "${#global_files[@]}" -eq 0 ]; then
-            echo "No global rule files found under $reviewer_dir/codex/global" >&2
+            echo "No global rules found" >&2
             exit 1
           fi
 
-          echo "Merged global rule files:"
           for file in "${global_files[@]}"; do
-            echo "- ${file#$reviewer_dir/}"
             {
               echo
               echo "<!-- source: ${file#$reviewer_dir/} -->"
               cat "$file"
-              echo
             } >> "$combined_file"
           done
 
@@ -154,6 +131,7 @@ jobs:
           echo "## Repo-Specific Rules" >> "$combined_file"
 
           repo_rules_dir="$caller_dir/$EXTRA_RULES_PATH"
+
           if [ -d "$repo_rules_dir" ]; then
             mapfile -t repo_files < <(find "$repo_rules_dir" -type f -name "*.md" | sort)
           else
@@ -161,42 +139,37 @@ jobs:
           fi
 
           if [ "${#repo_files[@]}" -eq 0 ]; then
-            echo "No repo-specific rule files found under $EXTRA_RULES_PATH"
-            echo "No repo-specific rules were provided." >> "$combined_file"
+            echo "No repo rules found"
+            echo "No repo-specific rules provided." >> "$combined_file"
           else
-            echo "Merged repo-specific rule files:"
             for file in "${repo_files[@]}"; do
-              echo "- ${file#$caller_dir/}"
               {
                 echo
                 echo "<!-- source: ${file#$caller_dir/} -->"
                 cat "$file"
-                echo
               } >> "$combined_file"
             done
           fi
 
           if ! grep -q '[^[:space:]]' "$combined_file"; then
-            echo "Combined instruction file is empty" >&2
+            echo "Combined instructions empty" >&2
             exit 1
           fi
 
           echo "combined_file=.codex-runtime/combined-instructions.md" >> "$GITHUB_OUTPUT"
-          echo "Combined instructions written to $combined_file"
 
       - name: Run Codex review
         id: codex
         uses: openai/codex-action@v1
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
-          model: gpt-5
-          effort: high
           sandbox: read-only
           working-directory: ${{ github.workspace }}/caller
-          prompt-file: ${{ steps.instructions.outputs.combined_file }}
+          prompt-file: .codex-runtime/combined-instructions.md
+          codex-args: "--model gpt-5 --model-reasoning-effort high"
 
       - name: Post Codex review comment
-        if: ${{ always() && steps.codex.outputs.final-message != '' }}
+        if: ${{ steps.codex.outputs.final-message != '' }}
         uses: actions/github-script@v7
         env:
           CODEX_REVIEW: ${{ steps.codex.outputs.final-message }}
@@ -215,7 +188,6 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: codex-combined-instructions-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
+          name: codex-combined-instructions-${{ github.event.pull_request.number }}
           path: caller/.codex-runtime/combined-instructions.md
           if-no-files-found: ignore
-          retention-days: 14
