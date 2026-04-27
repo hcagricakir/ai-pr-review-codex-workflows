@@ -26,7 +26,7 @@ on:
       OPENAI_API_KEY:
         required: true
       REVIEWER_REPO_TOKEN:
-        required: false
+        required: true
 
 concurrency:
   group: codex-pr-review-${{ github.repository }}-${{ github.event.pull_request.number }}
@@ -44,13 +44,24 @@ jobs:
       issues: write
 
     steps:
+      - name: Validate reviewer repository token
+        env:
+          REVIEWER_REPO_TOKEN: ${{ secrets.REVIEWER_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$REVIEWER_REPO_TOKEN" ]; then
+            echo "REVIEWER_REPO_TOKEN is required because the reusable workflow repository is private." >&2
+            echo "Create a fine-grained PAT with read-only Contents access to '${{ inputs.reviewer_repo }}' and add it as a secret in the caller repository." >&2
+            exit 1
+          fi
+
       - name: Checkout reusable workflow repository
         uses: actions/checkout@v5
         with:
           repository: ${{ inputs.reviewer_repo }}
           ref: ${{ inputs.reviewer_ref }}
           path: reviewer
-          token: ${{ secrets.REVIEWER_REPO_TOKEN || github.token }}
+          token: ${{ secrets.REVIEWER_REPO_TOKEN }}
 
       - name: Checkout caller repository
         uses: actions/checkout@v5
