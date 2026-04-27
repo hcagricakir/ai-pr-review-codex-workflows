@@ -56,12 +56,24 @@ jobs:
           fi
 
       - name: Checkout reusable workflow repository
-        uses: actions/checkout@v5
-        with:
-          repository: ${{ inputs.reviewer_repo }}
-          ref: ${{ inputs.reviewer_ref }}
-          path: reviewer
-          token: ${{ secrets.REVIEWER_REPO_TOKEN }}
+        env:
+          REVIEWER_REPO_TOKEN: ${{ secrets.REVIEWER_REPO_TOKEN }}
+          REVIEWER_REPO: ${{ inputs.reviewer_repo }}
+          REVIEWER_REF: ${{ inputs.reviewer_ref }}
+        run: |
+          set -euo pipefail
+
+          rm -rf reviewer
+          git -c credential.helper= \
+            clone \
+            --depth 1 \
+            --no-tags \
+            "https://x-access-token:${REVIEWER_REPO_TOKEN}@github.com/${REVIEWER_REPO}.git" \
+            reviewer
+
+          cd reviewer
+          git fetch --depth 1 --no-tags origin "$REVIEWER_REF"
+          git checkout --detach FETCH_HEAD
 
       - name: Checkout caller repository
         uses: actions/checkout@v5
