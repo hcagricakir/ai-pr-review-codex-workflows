@@ -170,7 +170,7 @@ jobs:
           prompt-file: ${{ steps.instructions.outputs.combined_file }}
 
       - name: Post Codex review comment
-        if: ${{ steps.codex.outputs.final-message != '' }}
+        if: ${{ always() && steps.codex.outputs.final-message != '' }}
         uses: actions/github-script@v7
         env:
           CODEX_REVIEW: ${{ steps.codex.outputs.final-message }}
