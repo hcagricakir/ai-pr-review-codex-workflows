@@ -165,7 +165,7 @@ jobs:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
           sandbox: read-only
           working-directory: ${{ github.workspace }}/caller
-          prompt-file: .codex-runtime/combined-instructions.md
+          prompt-file: ${{ github.workspace }}/caller/.codex-runtime/combined-instructions.md
           codex-args: "--model gpt-5 --model-reasoning-effort high"
 
       - name: Post Codex review comment
