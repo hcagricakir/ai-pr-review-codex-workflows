@@ -117,6 +117,7 @@ jobs:
             echo "Use repository-relative paths, for example src/main/java/example/UserService.java."
             echo "Use head-side line numbers from the PR diff."
             echo "Set suggestion to an exact GitHub suggestion replacement only when safe; otherwise set suggestion to null."
+            echo "Suggestions must replace only the single anchored line; if a fix needs adjacent lines or broader context, set suggestion to null."
             echo "Prefer multiple focused findings over one long summary comment."
             echo "If there are no material findings, return an empty findings array with a concise summary."
             echo

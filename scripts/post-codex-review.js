@@ -172,7 +172,15 @@ function normalizeSuggestion(suggestion) {
   }
 
   const trimmed = suggestion.trimEnd();
-  return trimmed.trim() ? trimmed.slice(0, 4000) : null;
+  if (!trimmed.trim()) {
+    return null;
+  }
+
+  if (trimmed.includes("```") || trimmed.includes("<!--")) {
+    return null;
+  }
+
+  return trimmed.slice(0, 4000);
 }
 
 function trimToLength(value, maxLength) {
@@ -293,6 +301,8 @@ function buildReviewComments({ payload, changedFiles, anchorableLines, existingM
 
 function formatFindingBody(finding, marker) {
   const parts = [
+    `<!-- codex-review:${marker} -->`,
+    "",
     `**${severityLabel(finding.severity)}: ${finding.title}**`,
     "",
     finding.body,
@@ -302,7 +312,6 @@ function formatFindingBody(finding, marker) {
     parts.push("", "```suggestion", finding.suggestion, "```");
   }
 
-  parts.push("", `<!-- codex-review:${marker} -->`);
   return parts.join("\n");
 }
 

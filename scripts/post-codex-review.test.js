@@ -47,6 +47,9 @@ const result = buildReviewComments({
 
 assert.strictEqual(result.comments.length, 1);
 assert.strictEqual(result.unanchored.length, 0);
-assert.match(formatFindingBody(payload.findings[0], "abc123abc123abcd"), /```suggestion/);
+
+const body = formatFindingBody(payload.findings[0], "abc123abc123abcd");
+assert.match(body, /^<!-- codex-review:abc123abc123abcd -->/);
+assert.match(body, /```suggestion\nprivate final UserService userService;\n```$/);
 
 console.log("post-codex-review tests passed");
