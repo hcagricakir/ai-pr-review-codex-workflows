@@ -163,10 +163,11 @@ jobs:
         uses: openai/codex-action@v1
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          model: gpt-5
+          effort: high
           sandbox: read-only
           working-directory: ${{ github.workspace }}/caller
           prompt-file: ${{ github.workspace }}/caller/.codex-runtime/combined-instructions.md
-          codex-args: "--model gpt-5 --model-reasoning-effort high"
 
       - name: Post Codex review comment
         if: ${{ steps.codex.outputs.final-message != '' }}
