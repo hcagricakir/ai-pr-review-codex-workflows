@@ -21,6 +21,7 @@ jobs:
       extra_rules_path: .codex
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      REVIEWER_REPO_TOKEN: ${{ secrets.REVIEWER_REPO_TOKEN }}
 ```
 
 ## Instruction Composition
@@ -44,6 +45,7 @@ The merged prompt is saved as `caller/.codex-runtime/combined-instructions.md` a
 ## Secret
 
 - `OPENAI_API_KEY`: required by `openai/codex-action@v1`.
+- `REVIEWER_REPO_TOKEN`: optional for public workflow repositories, required when this repository is private and the caller repository's `GITHUB_TOKEN` cannot checkout it. Use a fine-grained token with read-only `Contents` access to this repository.
 
 ## Operational Notes
 

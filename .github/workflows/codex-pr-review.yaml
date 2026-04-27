@@ -25,6 +25,8 @@ on:
     secrets:
       OPENAI_API_KEY:
         required: true
+      REVIEWER_REPO_TOKEN:
+        required: false
 
 concurrency:
   group: codex-pr-review-${{ github.repository }}-${{ github.event.pull_request.number }}
@@ -48,6 +50,7 @@ jobs:
           repository: ${{ inputs.reviewer_repo }}
           ref: ${{ inputs.reviewer_ref }}
           path: reviewer
+          token: ${{ secrets.REVIEWER_REPO_TOKEN || github.token }}
 
       - name: Checkout caller repository
         uses: actions/checkout@v5
@@ -191,5 +194,5 @@ jobs:
         with:
           name: codex-combined-instructions-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
           path: caller/.codex-runtime/combined-instructions.md
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 14
