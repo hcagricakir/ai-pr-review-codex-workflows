@@ -116,7 +116,7 @@ jobs:
             echo "Each finding must be independently actionable and mapped to a changed line in the PR diff when possible."
             echo "Use repository-relative paths, for example src/main/java/example/UserService.java."
             echo "Use head-side line numbers from the PR diff."
-            echo "Set suggestion only when you can provide an exact GitHub suggestion replacement for the commented line."
+            echo "Set suggestion to an exact GitHub suggestion replacement only when safe; otherwise set suggestion to null."
             echo "Prefer multiple focused findings over one long summary comment."
             echo "If there are no material findings, return an empty findings array with a concise summary."
             echo

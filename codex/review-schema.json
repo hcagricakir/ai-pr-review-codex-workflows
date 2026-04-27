@@ -16,7 +16,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["severity", "title", "path", "line", "body"],
+        "required": ["severity", "title", "path", "line", "body", "suggestion"],
         "properties": {
           "severity": {
             "type": "string",
