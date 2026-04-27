@@ -35,6 +35,15 @@ Global rules are always applied. Repo-specific rules can extend them but must no
 
 The merged prompt is saved as `caller/.codex-runtime/combined-instructions.md` and uploaded as a short-lived workflow artifact for debugging.
 
+## Review Publishing
+
+Codex is constrained with `codex/review-schema.json` and must return structured JSON. The workflow then publishes findings through GitHub's native pull request review API:
+
+- each finding becomes a separate inline review comment when it can be anchored to the PR diff,
+- exact safe replacements are emitted as GitHub suggestion blocks,
+- unanchored findings fall back to the review summary body,
+- repeated findings are deduplicated with hidden markers.
+
 ## Inputs
 
 - `review_profile`: `strict` or `relaxed`. Defaults to `strict`.
