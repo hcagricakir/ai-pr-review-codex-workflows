@@ -74,6 +74,30 @@ jobs:
             ${{ github.event.pull_request.base.sha }} \
             ${{ github.event.pull_request.head.sha }}
 
+      - name: Validate workflow inputs
+        env:
+          REVIEW_PROFILE: ${{ inputs.review_profile }}
+          EXTRA_RULES_PATH: ${{ inputs.extra_rules_path }}
+          CODEX_REVIEW_PUBLISHER_CONFIG: ${{ inputs.publisher_config }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const path = require("path");
+          const { _private } = require(`${process.env.GITHUB_WORKSPACE}/reviewer/scripts/post-codex-review.js`);
+
+          const reviewProfile = process.env.REVIEW_PROFILE;
+          if (!["strict", "relaxed"].includes(reviewProfile)) {
+            throw new Error(`review_profile must be one of: strict, relaxed. Received: ${reviewProfile}`);
+          }
+
+          const extraRulesPath = process.env.EXTRA_RULES_PATH || ".codex";
+          if (path.isAbsolute(extraRulesPath) || extraRulesPath.split(/[\\/]+/).includes("..")) {
+            throw new Error("extra_rules_path must be a repository-relative path without '..' segments.");
+          }
+
+          _private.loadPublisherConfig(process.env.CODEX_REVIEW_PUBLISHER_CONFIG);
+          NODE
+
       - name: Build composite Codex instructions
         id: instructions
         env:

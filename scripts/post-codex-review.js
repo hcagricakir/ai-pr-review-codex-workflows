@@ -16,6 +16,8 @@ const DEFAULT_PUBLISHER_CONFIG = Object.freeze({
   suggestionMode: "strict-single-line",
 });
 
+const PUBLISHER_CONFIG_KEYS = new Set(Object.keys(DEFAULT_PUBLISHER_CONFIG));
+
 const VALID_CONFIG_VALUES = Object.freeze({
   anchorStrategy: new Set(["single-line"]),
   invalidFindingBehavior: new Set(["warn", "fail"]),
@@ -48,13 +50,15 @@ async function postCodexReview({ github, context, core = console, reviewPayload,
   const anchorableLines = collectAnchorableLines(files);
   const existingMarkers = await collectExistingMarkers(github, { owner, repo, pull_number });
 
-  const { comments, unanchored, duplicateCount } = buildReviewComments({
+  const { comments, unanchored, duplicateCount, filteredCount } = buildReviewComments({
     payload: parsed,
     changedFiles,
     anchorableLines,
     existingMarkers,
     config,
   });
+
+  logInfo(core, `Prepared Codex review payload: ${comments.length} inline, ${unanchored.length} summary, ${duplicateCount} duplicate, ${filteredCount} filtered, ${parsed.rejectedFindings.length} rejected.`);
 
   if (duplicateCount > 0) {
     logInfo(core, `Skipped ${duplicateCount} duplicate Codex review finding(s).`);
@@ -365,18 +369,40 @@ function parsePatchAnchorableLines(patch) {
   return lines;
 }
 
-async function collectExistingMarkers(github, params) {
-  const existingComments = await github.paginate(github.rest.pulls.listReviewComments, {
-    ...params,
-    per_page: 100,
-  });
+async function collectExistingMarkers(github, { owner, repo, pull_number }) {
+  const [existingReviewComments, existingReviews, existingIssueComments] = await Promise.all([
+    github.paginate(github.rest.pulls.listReviewComments, {
+      owner,
+      repo,
+      pull_number,
+      per_page: 100,
+    }),
+    github.paginate(github.rest.pulls.listReviews, {
+      owner,
+      repo,
+      pull_number,
+      per_page: 100,
+    }),
+    github.paginate(github.rest.issues.listComments, {
+      owner,
+      repo,
+      issue_number: pull_number,
+      per_page: 100,
+    }),
+  ]);
 
   const markers = new Set();
-  for (const comment of existingComments) {
-    const matches = String(comment.body || "").matchAll(/<!-- codex-review:([a-f0-9]{16}) -->/g);
-    for (const match of matches) {
-      markers.add(match[1]);
-    }
+  for (const item of [...existingReviewComments, ...existingReviews, ...existingIssueComments]) {
+    collectMarkersFromText(item.body, markers);
+  }
+
+  return markers;
+}
+
+function collectMarkersFromText(text, markers = new Set()) {
+  const matches = String(text || "").matchAll(/<!-- codex-review:([a-f0-9]{16}) -->/g);
+  for (const match of matches) {
+    markers.add(match[1]);
   }
 
   return markers;
@@ -400,6 +426,7 @@ function buildReviewComments({
   }).sort((left, right) => {
     return SEVERITY_ORDER[left.severity] - SEVERITY_ORDER[right.severity];
   });
+  const filteredCount = payload.findings.length - findings.length;
 
   for (const finding of findings) {
     const marker = fingerprint(finding);
@@ -440,7 +467,7 @@ function buildReviewComments({
     });
   }
 
-  return { comments, unanchored, duplicateCount };
+  return { comments, unanchored, duplicateCount, filteredCount };
 }
 
 function resolveCommentAnchor({ finding, changedFiles, anchorableLines, config }) {
@@ -502,8 +529,10 @@ function buildReviewBody(summary, unanchored) {
   if (unanchored.length > 0) {
     parts.push("", "Some findings could not be anchored to the PR diff and are listed here:");
     for (const finding of unanchored) {
+      const marker = fingerprint(finding);
       parts.push(
         "",
+        `<!-- codex-review:${marker} -->`,
         `- **${severityLabel(finding.severity)}: ${finding.title}** (${finding.path}:${finding.line})`,
         `  ${finding.body}`,
       );
@@ -526,7 +555,13 @@ function buildFallbackIssueComment(payload, error) {
   ];
 
   for (const finding of payload.findings) {
-    parts.push("", `- **${severityLabel(finding.severity)}: ${finding.title}** (${finding.path}:${finding.line})`, finding.body);
+    const marker = fingerprint(finding);
+    parts.push(
+      "",
+      `<!-- codex-review:${marker} -->`,
+      `- **${severityLabel(finding.severity)}: ${finding.title}** (${finding.path}:${finding.line})`,
+      finding.body,
+    );
     if (finding.rejectedSuggestion) {
       parts.push(`_Suggestion omitted: ${finding.rejectedSuggestion}._`);
     }
@@ -599,6 +634,12 @@ function loadPublisherConfig(rawConfig = process.env.CODEX_REVIEW_PUBLISHER_CONF
 }
 
 function normalizePublisherConfig(config = {}) {
+  for (const key of Object.keys(config)) {
+    if (!PUBLISHER_CONFIG_KEYS.has(key)) {
+      throw new Error(`Unknown publisher config key: ${key}`);
+    }
+  }
+
   const normalized = {
     ...DEFAULT_PUBLISHER_CONFIG,
     ...config,
@@ -608,7 +649,7 @@ function normalizePublisherConfig(config = {}) {
     normalized.maxFindings,
     DEFAULT_PUBLISHER_CONFIG.maxFindings,
     1,
-    100,
+    50,
   );
   normalized.maxInlineComments = normalizePositiveInteger(
     normalized.maxInlineComments,
@@ -631,12 +672,20 @@ function normalizePublisherConfig(config = {}) {
 }
 
 function normalizePositiveInteger(value, fallback, min, max) {
-  const numeric = Number(value);
-  if (!Number.isInteger(numeric)) {
+  if (value === undefined || value === null || value === "") {
     return fallback;
   }
 
-  return Math.min(Math.max(numeric, min), max);
+  const numeric = Number(value);
+  if (!Number.isInteger(numeric)) {
+    throw new Error(`Publisher config value must be an integer between ${min} and ${max}: ${value}`);
+  }
+
+  if (numeric < min || numeric > max) {
+    throw new Error(`Publisher config value must be between ${min} and ${max}: ${value}`);
+  }
+
+  return numeric;
 }
 
 function reportRejectedFindings(rejectedFindings, core) {
@@ -683,6 +732,10 @@ function logWarning(core, message) {
 module.exports = postCodexReview;
 module.exports._private = {
   buildReviewComments,
+  buildFallbackIssueComment,
+  buildReviewBody,
+  collectExistingMarkers,
+  collectMarkersFromText,
   extractJson,
   fingerprint,
   formatFindingBody,
