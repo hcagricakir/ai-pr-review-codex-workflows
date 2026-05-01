@@ -46,7 +46,7 @@ Codex is constrained with `codex/review-schema.json` and must return structured 
 - unanchored findings fall back to the review summary body,
 - repeated findings are deduplicated with hidden markers.
 
-Each finding includes a stable `rule_id` and explicit `side` value in the structured output contract. Hidden markers are derived from stable identity fields instead of mutable AI prose, so reworded findings for the same rule, file, side, and line can be skipped on reruns.
+Each finding includes a stable `rule_id`, required nullable `fingerprint`, and explicit `side` value in the structured output contract. Hidden markers are derived from stable identity fields instead of mutable AI prose, so reworded findings for the same rule, file, side, and line can be skipped on reruns. Set `fingerprint` to `null` unless a stable domain-specific fingerprint is available.
 
 Publishing behavior can be tuned with `publisher_config`, a JSON object passed to the reusable workflow:
 

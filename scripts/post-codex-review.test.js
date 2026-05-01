@@ -245,4 +245,10 @@ const workflow = fs.readFileSync(workflowPath, "utf8");
 assert.match(workflow, /REVIEWER_REPO_TOKEN:\n\s+required: false/);
 assert.match(workflow, /token: \$\{\{ secrets\.REVIEWER_REPO_TOKEN \|\| github\.token \}\}/);
 
+const schemaPath = path.join(__dirname, "..", "codex", "review-schema.json");
+const schema = JSON.parse(fs.readFileSync(schemaPath, "utf8"));
+const findingSchema = schema.properties.findings.items;
+assert.deepStrictEqual(new Set(findingSchema.required), new Set(Object.keys(findingSchema.properties)));
+assert.deepStrictEqual(findingSchema.properties.fingerprint.type, ["string", "null"]);
+
 console.log("post-codex-review tests passed");

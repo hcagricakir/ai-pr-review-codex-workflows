@@ -16,7 +16,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["rule_id", "severity", "title", "path", "line", "side", "body", "suggestion"],
+        "required": ["rule_id", "fingerprint", "severity", "title", "path", "line", "side", "body", "suggestion"],
         "properties": {
           "rule_id": {
             "type": "string",
