@@ -1,0 +1,7 @@
+{
+  "name": "ai-pr-review-codex-workflows",
+  "private": true,
+  "scripts": {
+    "test": "node scripts/post-codex-review.test.js"
+  }
+}

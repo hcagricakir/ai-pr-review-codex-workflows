@@ -12,12 +12,22 @@
     },
     "findings": {
       "type": "array",
-      "maxItems": 20,
+      "maxItems": 50,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["severity", "title", "path", "line", "body", "suggestion"],
+        "required": ["rule_id", "severity", "title", "path", "line", "side", "body", "suggestion"],
         "properties": {
+          "rule_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "^[a-z0-9][a-z0-9._:-]*$"
+          },
+          "fingerprint": {
+            "type": ["string", "null"],
+            "maxLength": 200
+          },
           "severity": {
             "type": "string",
             "enum": ["high", "medium", "low"]
@@ -35,6 +45,10 @@
           "line": {
             "type": "integer",
             "minimum": 1
+          },
+          "side": {
+            "type": "string",
+            "enum": ["RIGHT", "LEFT"]
           },
           "body": {
             "type": "string",
