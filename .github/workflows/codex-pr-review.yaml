@@ -114,6 +114,7 @@ jobs:
             echo "Use repository-relative paths, for example src/main/java/example/UserService.java."
             echo "Use the line number that matches side: head-side for RIGHT, base-side for LEFT."
             echo "Set rule_id to a stable lowercase issue identifier that does not depend on prose wording."
+            echo "Set fingerprint to null unless a stable domain-specific fingerprint is available."
             echo "Set side to RIGHT unless the finding is anchored to a deleted base-side line; use LEFT only for deleted lines."
             echo "Set suggestion to an exact GitHub suggestion replacement only when safe; otherwise set suggestion to null."
             echo "Suggestions must replace only the single anchored line; if a fix needs adjacent lines or broader context, set suggestion to null."
