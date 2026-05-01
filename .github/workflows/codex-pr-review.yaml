@@ -22,11 +22,16 @@ on:
         required: false
         type: string
         default: main
+      publisher_config:
+        description: "JSON object that controls review publishing behavior."
+        required: false
+        type: string
+        default: '{"invalidFindingBehavior":"fail"}'
     secrets:
       OPENAI_API_KEY:
         required: true
       REVIEWER_REPO_TOKEN:
-        required: true
+        required: false
 
 concurrency:
   group: codex-pr-review-${{ github.repository }}-${{ github.event.pull_request.number }}
@@ -45,21 +50,13 @@ jobs:
       issues: write
 
     steps:
-      - name: Validate reviewer repository token
-        run: |
-          set -euo pipefail
-          if [ -z "${{ secrets.REVIEWER_REPO_TOKEN }}" ]; then
-            echo "REVIEWER_REPO_TOKEN is required." >&2
-            exit 1
-          fi
-
       - name: Checkout reusable workflow repository
         uses: actions/checkout@v5
         with:
           repository: ${{ inputs.reviewer_repo }}
           ref: ${{ inputs.reviewer_ref }}
           path: reviewer
-          token: ${{ secrets.REVIEWER_REPO_TOKEN }}
+          token: ${{ secrets.REVIEWER_REPO_TOKEN || github.token }}
           fetch-depth: 1
 
       - name: Checkout caller repository
@@ -115,7 +112,9 @@ jobs:
             echo "Do not wrap the JSON in Markdown."
             echo "Each finding must be independently actionable and mapped to a changed line in the PR diff when possible."
             echo "Use repository-relative paths, for example src/main/java/example/UserService.java."
-            echo "Use head-side line numbers from the PR diff."
+            echo "Use the line number that matches side: head-side for RIGHT, base-side for LEFT."
+            echo "Set rule_id to a stable lowercase issue identifier that does not depend on prose wording."
+            echo "Set side to RIGHT unless the finding is anchored to a deleted base-side line; use LEFT only for deleted lines."
             echo "Set suggestion to an exact GitHub suggestion replacement only when safe; otherwise set suggestion to null."
             echo "Suggestions must replace only the single anchored line; if a fix needs adjacent lines or broader context, set suggestion to null."
             echo "Prefer multiple focused findings over one long summary comment."
@@ -191,6 +190,7 @@ jobs:
         uses: actions/github-script@v7
         env:
           CODEX_REVIEW: ${{ steps.codex.outputs.final-message }}
+          CODEX_REVIEW_PUBLISHER_CONFIG: ${{ inputs.publisher_config }}
         with:
           github-token: ${{ github.token }}
           script: |
@@ -201,6 +201,7 @@ jobs:
               context,
               core,
               reviewPayload: process.env.CODEX_REVIEW,
+              publisherConfig: process.env.CODEX_REVIEW_PUBLISHER_CONFIG,
             });
 
       - name: Upload combined instructions

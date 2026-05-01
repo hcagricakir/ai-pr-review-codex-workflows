@@ -6,19 +6,37 @@ const SEVERITY_ORDER = {
   low: 2,
 };
 
-const MAX_INLINE_COMMENTS = 20;
+const DEFAULT_PUBLISHER_CONFIG = Object.freeze({
+  anchorStrategy: "single-line",
+  invalidFindingBehavior: "warn",
+  maxFindings: 50,
+  maxInlineComments: 20,
+  minSeverity: "low",
+  publishMode: "inline-and-summary",
+  suggestionMode: "strict-single-line",
+});
 
-async function postCodexReview({ github, context, core = console, reviewPayload }) {
+const VALID_CONFIG_VALUES = Object.freeze({
+  anchorStrategy: new Set(["single-line"]),
+  invalidFindingBehavior: new Set(["warn", "fail"]),
+  publishMode: new Set(["inline-and-summary", "summary-only"]),
+  suggestionMode: new Set(["strict-single-line", "disabled"]),
+});
+
+async function postCodexReview({ github, context, core = console, reviewPayload, publisherConfig }) {
   const pullRequest = context.payload.pull_request;
   if (!pullRequest) {
     throw new Error("Codex PR review publisher can only run on pull_request events.");
   }
 
+  const config = loadPublisherConfig(publisherConfig);
   const owner = context.repo.owner;
   const repo = context.repo.repo;
   const pull_number = pullRequest.number;
 
-  const parsed = parseReviewPayload(reviewPayload);
+  const parsed = parseReviewPayload(reviewPayload, { config });
+  reportRejectedFindings(parsed.rejectedFindings, core);
+
   const files = await github.paginate(github.rest.pulls.listFiles, {
     owner,
     repo,
@@ -35,16 +53,17 @@ async function postCodexReview({ github, context, core = console, reviewPayload 
     changedFiles,
     anchorableLines,
     existingMarkers,
+    config,
   });
 
   if (duplicateCount > 0) {
-    core.info(`Skipped ${duplicateCount} duplicate Codex review finding(s).`);
+    logInfo(core, `Skipped ${duplicateCount} duplicate Codex review finding(s).`);
   }
 
   const body = buildReviewBody(parsed.summary, unanchored);
 
   if (comments.length === 0 && unanchored.length === 0) {
-    core.info("No new Codex review findings to publish.");
+    logInfo(core, "No new Codex review findings to publish.");
     return;
   }
 
@@ -63,7 +82,7 @@ async function postCodexReview({ github, context, core = console, reviewPayload 
 
     await github.rest.pulls.createReview(reviewRequest);
   } catch (error) {
-    core.warning(`Inline review publishing failed: ${error.message}`);
+    logWarning(core, `Inline review publishing failed: ${error.message}`);
     await github.rest.issues.createComment({
       owner,
       repo,
@@ -73,11 +92,12 @@ async function postCodexReview({ github, context, core = console, reviewPayload 
   }
 }
 
-function parseReviewPayload(rawPayload) {
+function parseReviewPayload(rawPayload, options = {}) {
   if (!rawPayload || !rawPayload.trim()) {
     throw new Error("Codex review output is empty.");
   }
 
+  const config = normalizePublisherConfig(options.config || options.publisherConfig || {});
   const jsonText = extractJson(rawPayload);
   const payload = JSON.parse(jsonText);
 
@@ -93,9 +113,34 @@ function parseReviewPayload(rawPayload) {
     throw new Error("Codex review output must include a findings array.");
   }
 
+  const findings = [];
+  const rejectedFindings = [];
+  const rawFindings = payload.findings.slice(0, config.maxFindings);
+
+  rawFindings.forEach((finding, index) => {
+    const result = normalizeFinding(finding, index, config);
+    if (result.finding) {
+      findings.push(result.finding);
+    } else {
+      rejectedFindings.push(result.rejection);
+    }
+  });
+
+  if (payload.findings.length > config.maxFindings) {
+    rejectedFindings.push({
+      index: `${config.maxFindings}+`,
+      reason: `exceeds maxFindings ${config.maxFindings}`,
+    });
+  }
+
+  if (rejectedFindings.length > 0 && config.invalidFindingBehavior === "fail") {
+    throw new Error(formatRejectedFindings(rejectedFindings));
+  }
+
   return {
     summary: payload.summary.trim(),
-    findings: payload.findings.slice(0, MAX_INLINE_COMMENTS).map(normalizeFinding).filter(Boolean),
+    findings,
+    rejectedFindings,
   };
 }
 
@@ -115,34 +160,93 @@ function extractJson(rawPayload) {
   return trimmed;
 }
 
-function normalizeFinding(finding) {
+function normalizeFinding(finding, index, config = DEFAULT_PUBLISHER_CONFIG) {
   if (!finding || typeof finding !== "object") {
-    return null;
+    return rejectFinding(index, "finding must be an object");
   }
 
+  const ruleId = normalizeRuleId(finding.rule_id);
+  const stableFingerprint = normalizeStableFingerprint(finding.fingerprint);
   const severity = String(finding.severity || "").toLowerCase();
   const title = trimToLength(finding.title, 160);
   const path = normalizePath(finding.path);
   const line = Number(finding.line);
+  const side = normalizeSide(finding.side);
   const body = trimToLength(finding.body, 3000);
-  const suggestion = normalizeSuggestion(finding.suggestion);
+  const suggestionResult = normalizeSuggestion(finding.suggestion, config);
 
   if (!Object.prototype.hasOwnProperty.call(SEVERITY_ORDER, severity)) {
-    return null;
+    return rejectFinding(index, "severity must be one of high, medium, low");
   }
 
   if (!title || !path || !Number.isInteger(line) || line < 1 || !body) {
-    return null;
+    return rejectFinding(index, "title, path, positive integer line, and body are required");
   }
 
-  return {
+  if (!side) {
+    return rejectFinding(index, "side must be RIGHT or LEFT");
+  }
+
+  return acceptFinding({
+    ruleId,
+    fingerprint: stableFingerprint,
     severity,
     title,
     path,
     line,
+    side,
     body,
-    suggestion,
+    suggestion: suggestionResult.suggestion,
+    rejectedSuggestion: suggestionResult.rejection,
+  });
+}
+
+function acceptFinding(finding) {
+  return { finding, rejection: null };
+}
+
+function rejectFinding(index, reason) {
+  return {
+    finding: null,
+    rejection: {
+      index,
+      reason,
+    },
   };
+}
+
+function normalizeRuleId(ruleId) {
+  if (typeof ruleId !== "string") {
+    return "";
+  }
+
+  return ruleId
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._:-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 120);
+}
+
+function normalizeStableFingerprint(fingerprint) {
+  if (typeof fingerprint !== "string") {
+    return "";
+  }
+
+  return fingerprint.trim().slice(0, 200);
+}
+
+function normalizeSide(side) {
+  if (side === undefined || side === null || String(side).trim() === "") {
+    return "RIGHT";
+  }
+
+  const normalized = String(side || "RIGHT").toUpperCase();
+  if (normalized === "RIGHT" || normalized === "LEFT") {
+    return normalized;
+  }
+
+  return "";
 }
 
 function normalizePath(path) {
@@ -166,21 +270,38 @@ function normalizePath(path) {
   return normalized;
 }
 
-function normalizeSuggestion(suggestion) {
+function normalizeSuggestion(suggestion, config = DEFAULT_PUBLISHER_CONFIG) {
   if (typeof suggestion !== "string") {
-    return null;
+    return { suggestion: null, rejection: null };
+  }
+
+  if (config.suggestionMode === "disabled") {
+    return {
+      suggestion: null,
+      rejection: "suggestions are disabled by publisher configuration",
+    };
   }
 
   const trimmed = suggestion.trimEnd();
   if (!trimmed.trim()) {
-    return null;
+    return { suggestion: null, rejection: null };
   }
 
   if (trimmed.includes("```") || trimmed.includes("<!--")) {
-    return null;
+    return {
+      suggestion: null,
+      rejection: "suggestion contains a fenced code block or hidden comment",
+    };
   }
 
-  return trimmed.slice(0, 4000);
+  if (/[\r\n]/.test(trimmed)) {
+    return {
+      suggestion: null,
+      rejection: "suggestion must be a single-line exact replacement",
+    };
+  }
+
+  return { suggestion: trimmed.slice(0, 4000), rejection: null };
 }
 
 function trimToLength(value, maxLength) {
@@ -195,14 +316,21 @@ function collectAnchorableLines(files) {
   const byPath = new Map();
 
   for (const file of files) {
-    byPath.set(file.filename, parsePatchRightSideLines(file.patch || ""));
+    byPath.set(file.filename, parsePatchAnchorableLines(file.patch || ""));
   }
 
   return byPath;
 }
 
 function parsePatchRightSideLines(patch) {
-  const lines = new Set();
+  return parsePatchAnchorableLines(patch).RIGHT;
+}
+
+function parsePatchAnchorableLines(patch) {
+  const lines = {
+    LEFT: new Set(),
+    RIGHT: new Set(),
+  };
   let oldLine = 0;
   let newLine = 0;
 
@@ -215,18 +343,20 @@ function parsePatchRightSideLines(patch) {
     }
 
     if (patchLine.startsWith("+") && !patchLine.startsWith("+++")) {
-      lines.add(newLine);
+      lines.RIGHT.add(newLine);
       newLine += 1;
       continue;
     }
 
     if (patchLine.startsWith("-") && !patchLine.startsWith("---")) {
+      lines.LEFT.add(oldLine);
       oldLine += 1;
       continue;
     }
 
     if (patchLine.startsWith(" ")) {
-      lines.add(newLine);
+      lines.LEFT.add(oldLine);
+      lines.RIGHT.add(newLine);
       oldLine += 1;
       newLine += 1;
     }
@@ -252,19 +382,28 @@ async function collectExistingMarkers(github, params) {
   return markers;
 }
 
-function buildReviewComments({ payload, changedFiles, anchorableLines, existingMarkers }) {
+function buildReviewComments({
+  payload,
+  changedFiles,
+  anchorableLines,
+  existingMarkers,
+  config = DEFAULT_PUBLISHER_CONFIG,
+}) {
+  const publisherConfig = normalizePublisherConfig(config);
   const comments = [];
   const unanchored = [];
   const seen = new Set();
   let duplicateCount = 0;
 
-  const findings = [...payload.findings].sort((left, right) => {
+  const findings = payload.findings.filter((finding) => {
+    return SEVERITY_ORDER[finding.severity] <= SEVERITY_ORDER[publisherConfig.minSeverity];
+  }).sort((left, right) => {
     return SEVERITY_ORDER[left.severity] - SEVERITY_ORDER[right.severity];
   });
 
   for (const finding of findings) {
     const marker = fingerprint(finding);
-    const duplicateKey = `${finding.path}:${finding.line}:${marker}`;
+    const duplicateKey = `${finding.path}:${finding.side}:${finding.line}:${marker}`;
 
     if (seen.has(duplicateKey)) {
       continue;
@@ -276,30 +415,68 @@ function buildReviewComments({ payload, changedFiles, anchorableLines, existingM
       continue;
     }
 
-    const fileLines = anchorableLines.get(finding.path);
-    const canAnchor = changedFiles.has(finding.path) && fileLines && fileLines.has(finding.line);
+    if (comments.length >= publisherConfig.maxInlineComments) {
+      unanchored.push(finding);
+      continue;
+    }
 
-    if (!canAnchor) {
+    const anchor = resolveCommentAnchor({
+      finding,
+      changedFiles,
+      anchorableLines,
+      config: publisherConfig,
+    });
+
+    if (!anchor) {
       unanchored.push(finding);
       continue;
     }
 
     comments.push({
-      path: finding.path,
-      line: finding.line,
-      side: "RIGHT",
-      body: formatFindingBody(finding, marker),
+      ...anchor,
+      body: formatFindingBody(finding, marker, {
+        includeSuggestion: anchor.side === "RIGHT",
+      }),
     });
-
-    if (comments.length >= MAX_INLINE_COMMENTS) {
-      break;
-    }
   }
 
   return { comments, unanchored, duplicateCount };
 }
 
-function formatFindingBody(finding, marker) {
+function resolveCommentAnchor({ finding, changedFiles, anchorableLines, config }) {
+  if (config.publishMode === "summary-only") {
+    return null;
+  }
+
+  if (config.maxInlineComments === 0) {
+    return null;
+  }
+
+  if (config.anchorStrategy !== "single-line") {
+    return null;
+  }
+
+  const fileLines = anchorableLines.get(finding.path);
+  const canAnchor = (
+    changedFiles.has(finding.path) &&
+    fileLines &&
+    fileLines[finding.side] &&
+    fileLines[finding.side].has(finding.line)
+  );
+
+  if (!canAnchor) {
+    return null;
+  }
+
+  return {
+    path: finding.path,
+    line: finding.line,
+    side: finding.side,
+  };
+}
+
+function formatFindingBody(finding, marker, options = {}) {
+  const includeSuggestion = options.includeSuggestion !== false;
   const parts = [
     `<!-- codex-review:${marker} -->`,
     "",
@@ -308,7 +485,11 @@ function formatFindingBody(finding, marker) {
     finding.body,
   ];
 
-  if (finding.suggestion) {
+  if (finding.rejectedSuggestion) {
+    parts.push("", `_Suggestion omitted: ${finding.rejectedSuggestion}._`);
+  }
+
+  if (includeSuggestion && finding.suggestion) {
     parts.push("", "```suggestion", finding.suggestion, "```");
   }
 
@@ -326,6 +507,9 @@ function buildReviewBody(summary, unanchored) {
         `- **${severityLabel(finding.severity)}: ${finding.title}** (${finding.path}:${finding.line})`,
         `  ${finding.body}`,
       );
+      if (finding.rejectedSuggestion) {
+        parts.push(`  _Suggestion omitted: ${finding.rejectedSuggestion}._`);
+      }
     }
   }
 
@@ -343,6 +527,9 @@ function buildFallbackIssueComment(payload, error) {
 
   for (const finding of payload.findings) {
     parts.push("", `- **${severityLabel(finding.severity)}: ${finding.title}** (${finding.path}:${finding.line})`, finding.body);
+    if (finding.rejectedSuggestion) {
+      parts.push(`_Suggestion omitted: ${finding.rejectedSuggestion}._`);
+    }
     if (finding.suggestion) {
       parts.push("", "```suggestion", finding.suggestion, "```");
     }
@@ -356,26 +543,152 @@ function severityLabel(severity) {
 }
 
 function fingerprint(finding) {
+  const identity = finding.fingerprint
+    ? {
+        fingerprint: finding.fingerprint,
+        path: finding.path,
+        line: finding.line,
+        side: finding.side,
+      }
+    : {
+        rule_id: finding.ruleId || "",
+        severity: finding.severity,
+        title: finding.ruleId ? "" : normalizeTitleForFingerprint(finding.title),
+        path: finding.path,
+        line: finding.line,
+        side: finding.side,
+      };
+
   return crypto
     .createHash("sha256")
-    .update(JSON.stringify({
-      severity: finding.severity,
-      title: finding.title,
-      path: finding.path,
-      line: finding.line,
-      body: finding.body,
-      suggestion: finding.suggestion || "",
-    }))
+    .update(JSON.stringify(identity))
     .digest("hex")
     .slice(0, 16);
+}
+
+function normalizeTitleForFingerprint(title) {
+  return String(title || "").trim().toLowerCase().replace(/\s+/g, " ").slice(0, 160);
+}
+
+function loadPublisherConfig(rawConfig = process.env.CODEX_REVIEW_PUBLISHER_CONFIG) {
+  if (!rawConfig) {
+    return { ...DEFAULT_PUBLISHER_CONFIG };
+  }
+
+  if (typeof rawConfig === "object") {
+    return normalizePublisherConfig(rawConfig);
+  }
+
+  const trimmed = String(rawConfig).trim();
+  if (!trimmed) {
+    return { ...DEFAULT_PUBLISHER_CONFIG };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (error) {
+    throw new Error(`Invalid CODEX_REVIEW_PUBLISHER_CONFIG JSON: ${error.message}`);
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("CODEX_REVIEW_PUBLISHER_CONFIG must be a JSON object.");
+  }
+
+  return normalizePublisherConfig(parsed);
+}
+
+function normalizePublisherConfig(config = {}) {
+  const normalized = {
+    ...DEFAULT_PUBLISHER_CONFIG,
+    ...config,
+  };
+
+  normalized.maxFindings = normalizePositiveInteger(
+    normalized.maxFindings,
+    DEFAULT_PUBLISHER_CONFIG.maxFindings,
+    1,
+    100,
+  );
+  normalized.maxInlineComments = normalizePositiveInteger(
+    normalized.maxInlineComments,
+    DEFAULT_PUBLISHER_CONFIG.maxInlineComments,
+    0,
+    100,
+  );
+
+  for (const [key, allowedValues] of Object.entries(VALID_CONFIG_VALUES)) {
+    if (!allowedValues.has(normalized[key])) {
+      throw new Error(`${key} must be one of: ${[...allowedValues].join(", ")}`);
+    }
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(SEVERITY_ORDER, normalized.minSeverity)) {
+    throw new Error("minSeverity must be one of: high, medium, low");
+  }
+
+  return normalized;
+}
+
+function normalizePositiveInteger(value, fallback, min, max) {
+  const numeric = Number(value);
+  if (!Number.isInteger(numeric)) {
+    return fallback;
+  }
+
+  return Math.min(Math.max(numeric, min), max);
+}
+
+function reportRejectedFindings(rejectedFindings, core) {
+  if (!rejectedFindings || rejectedFindings.length === 0) {
+    return;
+  }
+
+  logWarning(core, formatRejectedFindings(rejectedFindings));
+}
+
+function formatRejectedFindings(rejectedFindings) {
+  const details = rejectedFindings
+    .slice(0, 10)
+    .map((finding) => `#${finding.index}: ${finding.reason}`)
+    .join("; ");
+  const suffix = rejectedFindings.length > 10 ? `; +${rejectedFindings.length - 10} more` : "";
+
+  return `Rejected ${rejectedFindings.length} Codex review finding(s): ${details}${suffix}`;
+}
+
+function logInfo(core, message) {
+  if (core && typeof core.info === "function") {
+    core.info(message);
+    return;
+  }
+
+  console.info(message);
+}
+
+function logWarning(core, message) {
+  if (core && typeof core.warning === "function") {
+    core.warning(message);
+    return;
+  }
+
+  if (core && typeof core.warn === "function") {
+    core.warn(message);
+    return;
+  }
+
+  console.warn(message);
 }
 
 module.exports = postCodexReview;
 module.exports._private = {
   buildReviewComments,
   extractJson,
+  fingerprint,
   formatFindingBody,
+  loadPublisherConfig,
   normalizePath,
+  parsePatchAnchorableLines,
   parsePatchRightSideLines,
   parseReviewPayload,
 };

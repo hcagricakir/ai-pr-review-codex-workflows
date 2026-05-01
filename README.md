@@ -19,8 +19,10 @@ jobs:
       reviewer_ref: main
       review_profile: strict
       extra_rules_path: .codex
+      publisher_config: '{"invalidFindingBehavior":"fail"}'
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      # Required only when reviewer_repo is private.
       REVIEWER_REPO_TOKEN: ${{ secrets.REVIEWER_REPO_TOKEN }}
 ```
 
@@ -44,17 +46,44 @@ Codex is constrained with `codex/review-schema.json` and must return structured 
 - unanchored findings fall back to the review summary body,
 - repeated findings are deduplicated with hidden markers.
 
+Each finding includes a stable `rule_id` and explicit `side` value in the structured output contract. Hidden markers are derived from stable identity fields instead of mutable AI prose, so reworded findings for the same rule, file, side, and line can be skipped on reruns.
+
+Publishing behavior can be tuned with `publisher_config`, a JSON object passed to the reusable workflow:
+
+```yaml
+with:
+  publisher_config: >-
+    {
+      "invalidFindingBehavior": "fail",
+      "anchorStrategy": "single-line",
+      "maxInlineComments": 20,
+      "minSeverity": "low",
+      "publishMode": "inline-and-summary",
+      "suggestionMode": "strict-single-line"
+    }
+```
+
+Supported values:
+
+- `invalidFindingBehavior`: `fail` or `warn`.
+- `anchorStrategy`: `single-line`.
+- `maxInlineComments`: integer from `0` to `100`; `0` sends all findings to the summary body.
+- `minSeverity`: `high`, `medium`, or `low`.
+- `publishMode`: `inline-and-summary` or `summary-only`.
+- `suggestionMode`: `strict-single-line` or `disabled`.
+
 ## Inputs
 
 - `review_profile`: `strict` or `relaxed`. Defaults to `strict`.
 - `extra_rules_path`: caller repository path containing Markdown rules. Defaults to `.codex`.
 - `reviewer_repo`: repository containing this reusable workflow and global rules.
 - `reviewer_ref`: branch, tag, or SHA to checkout from `reviewer_repo`. Defaults to `main`.
+- `publisher_config`: JSON object controlling invalid finding handling, inline limits, severity filtering, publish mode, and suggestion policy. Defaults to `{"invalidFindingBehavior":"fail"}`.
 
 ## Secret
 
 - `OPENAI_API_KEY`: required by `openai/codex-action@v1`.
-- `REVIEWER_REPO_TOKEN`: required when this repository is private. Use a fine-grained token with read-only `Contents` access to this repository, stored in the caller repository.
+- `REVIEWER_REPO_TOKEN`: optional for public `reviewer_repo` usage. Required when `reviewer_repo` is private. Use a fine-grained token with read-only `Contents` access to this repository, stored in the caller repository.
 
 ## Operational Notes
 
